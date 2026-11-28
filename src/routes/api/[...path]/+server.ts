@@ -31,7 +31,7 @@ async function proxyRequest(
 
   let upstream: Response;
   if (backendService) {
-    upstream = await backendService.fetch(new Request(targetUrl.toString(), init));
+    upstream = await backendService.fetch(new Request(url.toString(), init));
   } else {
     upstream = await fetch(targetUrl.toString(), init);
   }
