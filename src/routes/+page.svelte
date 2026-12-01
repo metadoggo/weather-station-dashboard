@@ -3,17 +3,22 @@
   import HistoryTab from '$lib/components/HistoryTab.svelte';
   import LiveTab from '$lib/components/LiveTab.svelte';
   import LoginView from '$lib/components/LoginView.svelte';
+  import StationsTab from '$lib/components/StationsTab.svelte';
   import type {
+    IssuedStationKey,
     PresenceHistoryResponse,
     SseConnectionState,
     StationStatus
   } from '$lib/types';
 
-  type TabId = 'live' | 'history';
+  type TabId = 'live' | 'history' | 'stations';
 
   let authChecked = $state(false);
   let authenticated = $state(false);
   let activeTab = $state<TabId>('live');
+  // One-time station key from the Stations tab, kept here so it survives tab
+  // switches until the user dismisses it.
+  let issuedKey = $state<IssuedStationKey | null>(null);
 
   let stations = $state<StationStatus[]>([]);
   let selectedStationId = $state<string | null>(null);
@@ -29,6 +34,15 @@
 
   let eventSource: EventSource | null = null;
   let historyRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let sseReconnectAttempt = 0;
+  let stationsRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  let historyRequestId = 0;
+  let historyAbort: AbortController | null = null;
+
+  const SSE_RECONNECT_BASE_MS = 1000;
+  const SSE_RECONNECT_MAX_MS = 30000;
+  const STATIONS_REFRESH_MS = 60000;
 
   function syncClock(serverTime?: number) {
     if (typeof serverTime === 'number' && Number.isFinite(serverTime) && serverTime > 0) {
@@ -39,7 +53,10 @@
   function upsertStation(next: StationStatus) {
     const idx = stations.findIndex((s) => s.station_id === next.station_id);
     if (idx >= 0) {
-      stations = stations.map((s, i) => (i === idx ? next : s));
+      // Status/SSE payloads don't carry key info; keep what the list returned.
+      stations = stations.map((s, i) =>
+        i === idx ? { ...next, has_key: s.has_key, key_created_at: s.key_created_at } : s
+      );
     } else {
       stations = [next, ...stations];
     }
@@ -73,8 +90,7 @@
   async function loadStations() {
     const res = await fetch('/api/dashboard/stations');
     if (res.status === 401) {
-      authenticated = false;
-      closeSse();
+      handleUnauthenticated();
       return;
     }
     if (res.ok) {
@@ -100,14 +116,43 @@
     await loadStations();
     if (!authenticated) return;
     await Promise.all([loadStatus(), loadHistory(historyRange)]);
+    if (!authenticated) return;
     connectSse();
+    startStationsRefresh();
+  }
+
+  function startStationsRefresh() {
+    stopStationsRefresh();
+    // The SSE stream only carries the selected station, so poll the list to
+    // keep other stations' online status accurate in the dropdown.
+    stationsRefreshTimer = setInterval(() => {
+      if (authenticated) void loadStations().catch(() => {});
+    }, STATIONS_REFRESH_MS);
+  }
+
+  function stopStationsRefresh() {
+    if (stationsRefreshTimer) {
+      clearInterval(stationsRefreshTimer);
+      stationsRefreshTimer = null;
+    }
+  }
+
+  function handleUnauthenticated() {
+    authenticated = false;
+    closeSse();
+    stopStationsRefresh();
+    if (historyRefreshTimer) {
+      clearTimeout(historyRefreshTimer);
+      historyRefreshTimer = null;
+    }
+    historyAbort?.abort();
+    historyAbort = null;
   }
 
   async function loadStatus() {
     const res = await fetch(apiUrl('/api/dashboard/status'));
     if (res.status === 401) {
-      authenticated = false;
-      closeSse();
+      handleUnauthenticated();
       return;
     }
     if (res.ok) {
@@ -125,22 +170,46 @@
   }
 
   async function loadHistory(range: '24h' | '7d' | '30d') {
+    // Only the latest request may update state; abort and ignore older ones.
+    const requestId = ++historyRequestId;
+    historyAbort?.abort();
+    const controller = new AbortController();
+    historyAbort = controller;
     historyLoading = true;
     try {
       const tzOffset = new Date().getTimezoneOffset();
-      const res = await fetch(
-        apiUrl('/api/dashboard/presence', {
-          range,
-          tz_offset: String(tzOffset)
-        })
-      );
+      const params: Record<string, string> = {
+        range,
+        tz_offset: String(tzOffset)
+      };
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (tz) params.tz = tz;
+      } catch {
+        // Fall back to tz_offset only.
+      }
+      const res = await fetch(apiUrl('/api/dashboard/presence', params), {
+        signal: controller.signal
+      });
+      if (requestId !== historyRequestId) return;
+      if (res.status === 401) {
+        handleUnauthenticated();
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as PresenceHistoryResponse;
+        if (requestId !== historyRequestId) return;
         syncClock(data.server_time);
         history = data;
       }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      throw err;
     } finally {
-      historyLoading = false;
+      if (requestId === historyRequestId) {
+        historyLoading = false;
+        historyAbort = null;
+      }
     }
   }
 
@@ -159,6 +228,7 @@
 
     es.onopen = () => {
       sseState = 'live';
+      sseReconnectAttempt = 0;
     };
 
     es.addEventListener('snapshot', (ev) => {
@@ -191,11 +261,50 @@
 
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED) {
+        // The browser gave up (non-200 or wrong content-type). Find out whether
+        // the session expired; otherwise reconnect ourselves with backoff.
         sseState = 'offline';
+        void handleSseClosed(es);
       } else {
         sseState = 'reconnecting';
       }
     };
+  }
+
+  async function handleSseClosed(es: EventSource) {
+    let stillAuthenticated = true;
+    try {
+      const res = await fetch('/api/auth/me');
+      if (res.status === 401) {
+        stillAuthenticated = false;
+      } else if (res.ok) {
+        const data = (await res.json()) as { authenticated: boolean };
+        stillAuthenticated = data.authenticated;
+      }
+    } catch {
+      // Network error: assume still authenticated and retry later.
+    }
+    if (eventSource !== es) return; // superseded by a newer connection or closed
+    if (!stillAuthenticated) {
+      handleUnauthenticated();
+      return;
+    }
+    scheduleSseReconnect();
+  }
+
+  function scheduleSseReconnect() {
+    if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+    const delay = Math.min(
+      SSE_RECONNECT_MAX_MS,
+      SSE_RECONNECT_BASE_MS * 2 ** sseReconnectAttempt
+    );
+    sseReconnectAttempt += 1;
+    sseState = 'reconnecting';
+    sseReconnectTimer = setTimeout(() => {
+      sseReconnectTimer = null;
+      if (!authenticated) return;
+      connectSse();
+    }, delay);
   }
 
   async function handleStationChange(nextId: string) {
@@ -203,10 +312,15 @@
     selectedStationId = nextId;
     history = null;
     await Promise.all([loadStatus(), loadHistory(historyRange)]);
+    if (!authenticated) return;
     connectSse();
   }
 
   function closeSse() {
+    if (sseReconnectTimer) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
+    }
     if (eventSource) {
       eventSource.close();
       eventSource = null;
@@ -215,13 +329,28 @@
   }
 
   async function handleLogout() {
-    closeSse();
+    handleUnauthenticated();
+    sseReconnectAttempt = 0;
     await fetch('/api/auth/logout', { method: 'POST' });
     authenticated = false;
+    issuedKey = null;
     stations = [];
     selectedStationId = null;
     station = null;
     history = null;
+  }
+
+  async function handleStationsChanged() {
+    const hadSelection = selectedStationId !== null;
+    await loadStations();
+    if (!authenticated) return;
+    // First station just created: start the live view for it.
+    if (!hadSelection && selectedStationId) {
+      await Promise.all([loadStatus(), loadHistory(historyRange)]);
+      if (!authenticated) return;
+      connectSse();
+      startStationsRefresh();
+    }
   }
 
   function handleRangeChange(next: '24h' | '7d' | '30d') {
@@ -243,6 +372,8 @@
     return () => {
       clearInterval(timer);
       if (historyRefreshTimer) clearTimeout(historyRefreshTimer);
+      stopStationsRefresh();
+      historyAbort?.abort();
       closeSse();
     };
   });
@@ -287,7 +418,7 @@
 
     <!-- Main Scrollable Content -->
     <main class="flex-1 w-full max-w-lg mx-auto px-3.5 pt-4 pb-24">
-      {#if stations.length > 1}
+      {#if stations.length > 1 && activeTab !== 'stations'}
         <div class="mb-3 flex items-center gap-2">
           <label for="station-select" class="text-xs font-semibold text-base-content/70 shrink-0">
             Station
@@ -314,6 +445,14 @@
           {station}
           nowSec={effectiveNowSec}
           {sseState}
+        />
+      {:else if activeTab === 'stations'}
+        <StationsTab
+          {stations}
+          nowSec={effectiveNowSec}
+          onChanged={handleStationsChanged}
+          onUnauthenticated={handleUnauthenticated}
+          bind:issuedKey
         />
       {:else}
         <HistoryTab
@@ -357,6 +496,23 @@
           <rect x="17" y="13" width="3" height="4" rx="1" />
         </svg>
         <span class="dock-label">History</span>
+      </button>
+
+      <button
+        type="button"
+        class={activeTab === 'stations' ? 'dock-active' : ''}
+        onclick={() => {
+          activeTab = 'stations';
+          void loadStations().catch(() => {});
+        }}
+      >
+        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="7.5" cy="15.5" r="4.5" />
+          <path d="m10.7 12.3 9.8-9.8" />
+          <path d="m15.5 7.5 3 3" />
+          <path d="m18 5 2.5 2.5" />
+        </svg>
+        <span class="dock-label">Stations</span>
       </button>
     </nav>
   </div>

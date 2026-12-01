@@ -11,7 +11,20 @@ export interface StationStatus {
   ip_addr: string | null;
   last_seen_at: number;
   updated_at: number;
+  /** Only present on items from GET /api/dashboard/stations. */
+  has_key?: boolean;
+  /** Only present on items from GET /api/dashboard/stations. */
+  key_created_at?: number | null;
 }
+
+/** Response of POST /api/dashboard/stations/keys. The key is shown only once. */
+export interface IssuedStationKey {
+  station_id: string;
+  api_key: string;
+}
+
+/** Same rule the backend enforces for station IDs. */
+export const STATION_ID_PATTERN = /^[a-zA-Z0-9_-]{1,48}$/;
 
 export interface PresenceInterval {
   start: number;

@@ -11,7 +11,18 @@
 
   let { history, range, loading, onRangeChange }: Props = $props();
 
-  let selectedBucketIdx = $state<number | null>(null);
+  // Selection is keyed by bucket start so it survives periodic data refreshes.
+  let selectedBucketStart = $state<number | null>(null);
+
+  // Render from the range the data was actually fetched for, not the
+  // requested range, so labels never mismatch while a new range is loading.
+  let viewRange = $derived(history?.range ?? range);
+
+  let selectedBucket = $derived(
+    selectedBucketStart === null || !history
+      ? null
+      : (history.buckets.find((b) => b.start === selectedBucketStart) ?? null)
+  );
 
   let maxBucketSecs = $derived.by(() => {
     if (!history || history.buckets.length === 0) return 60;
@@ -20,17 +31,17 @@
 
   function formatBucketLabel(start: number): string {
     const d = new Date(start * 1000);
-    if (range === '24h') {
+    if (viewRange === '24h') {
       return d.toLocaleTimeString(undefined, { hour: '2-digit', hour12: false });
     }
     return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
 
+  let selectionKey = $derived(history ? `${history.station_id}|${history.range}` : '');
   $effect(() => {
-    // Reset selection when range or data changes
-    void range;
-    void history;
-    selectedBucketIdx = null;
+    // Reset selection only when the station or range changes, not on refresh
+    void selectionKey;
+    selectedBucketStart = null;
   });
 </script>
 
@@ -94,10 +105,10 @@
       <div class="card-body p-4 gap-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="font-bold text-base">
-            {range === '24h' ? '24-Hour Presence Activity' : `${range === '7d' ? '7-Day' : '30-Day'} Daily Activity`}
+            {viewRange === '24h' ? '24-Hour Presence Activity' : `${viewRange === '7d' ? '7-Day' : '30-Day'} Daily Activity`}
           </h2>
-          {#if selectedBucketIdx !== null && history.buckets[selectedBucketIdx]}
-            {@const b = history.buckets[selectedBucketIdx]}
+          {#if selectedBucket}
+            {@const b = selectedBucket}
             <span class="badge badge-primary badge-soft badge-sm tabular-nums">
               {formatBucketLabel(b.start)}: {formatDuration(b.occupied_secs)} ({b.sessions})
             </span>
@@ -106,7 +117,7 @@
           {/if}
         </div>
 
-        {#if range === '24h'}
+        {#if viewRange === '24h'}
           <!-- Exact 24h presence ribbon -->
           <div>
             <div class="text-[11px] text-base-content/60 mb-1 flex justify-between">
@@ -147,11 +158,11 @@
             <g
               role="button"
               tabindex="0"
-              onclick={() => (selectedBucketIdx = i)}
+              onclick={() => (selectedBucketStart = bucket.start)}
               onkeydown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  selectedBucketIdx = i;
+                  selectedBucketStart = bucket.start;
                 }
               }}
               class="cursor-pointer outline-none"
@@ -163,13 +174,13 @@
                 width={barW}
                 height={h}
                 rx="2"
-                class={selectedBucketIdx === i
+                class={selectedBucketStart === bucket.start
                   ? 'fill-accent'
                   : bucket.occupied_secs > 0
                     ? 'fill-primary'
                     : 'fill-base-300'}
               />
-              {#if (range === '24h' && i % 6 === 0) || (range === '7d') || (range === '30d' && i % 7 === 0)}
+              {#if (viewRange === '24h' && i % 6 === 0) || (viewRange === '7d') || (viewRange === '30d' && i % 7 === 0)}
                 <text
                   x={i * slotW + slotW / 2}
                   y="114"
