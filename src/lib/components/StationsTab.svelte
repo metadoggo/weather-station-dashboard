@@ -178,16 +178,16 @@
   }
 </script>
 
-<div class="space-y-4">
+<div class="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3 lg:items-start">
   {#if issuedKey}
     <section
-      class="card bg-base-100 shadow-sm border-2 border-warning"
+      class="card bg-base-100 shadow-sm border-2 border-warning min-w-0 lg:col-span-3"
       aria-label="New station key"
       role="alert"
     >
-      <div class="card-body p-4 gap-3">
-        <h2 class="font-semibold text-sm">
-          API key for <span class="font-mono">{issuedKey.station_id}</span>
+      <div class="card-body p-4 sm:p-6 gap-3">
+        <h2 class="font-semibold text-sm sm:text-base">
+          API key for <span class="font-mono break-all">{issuedKey.station_id}</span>
         </h2>
         <div class="alert alert-warning text-sm py-2.5">
           <span>
@@ -202,7 +202,7 @@
             readonly
             value={issuedKey.api_key}
             aria-label="Station API key"
-            class="input input-bordered join-item w-full font-mono text-xs"
+            class="input input-bordered join-item w-full min-w-0 font-mono text-xs sm:text-sm"
             onfocus={(e) => e.currentTarget.select()}
           />
           <button type="button" class="btn btn-primary join-item" onclick={copyKey}>
@@ -228,9 +228,17 @@
     </section>
   {/if}
 
-  <section class="card bg-base-100 shadow-sm border border-base-300" aria-label="Stations">
-    <div class="card-body p-4 gap-3">
-      <h2 class="font-semibold text-sm">Stations</h2>
+  <section
+    class="card bg-base-100 shadow-sm border border-base-300 min-w-0 lg:col-span-2"
+    aria-label="Stations"
+  >
+    <div class="card-body p-4 sm:p-6 gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="font-semibold text-sm sm:text-base">Stations</h2>
+        {#if stations.length > 0}
+          <span class="text-xs text-base-content/60">{stations.length} total</span>
+        {/if}
+      </div>
       {#if refreshError}
         <div role="alert" class="alert alert-warning text-sm py-2.5">
           <span>{refreshError}</span>
@@ -241,13 +249,18 @@
       {:else}
         <ul class="divide-y divide-base-300">
           {#each stations as st (st.station_id)}
-            <li class="py-3 flex items-start justify-between gap-3">
-              <div class="min-w-0">
+            {@const stOnline =
+              st.online && st.last_seen_at > 0 && nowSec - st.last_seen_at <= 150}
+            <li class="py-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+              <div class="min-w-0 flex-1 basis-48">
                 <div class="font-mono text-sm truncate">{st.station_id}</div>
                 {#if st.name && st.name !== st.station_id}
                   <div class="text-xs text-base-content/70 truncate">{st.name}</div>
                 {/if}
                 <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span class="badge badge-sm badge-soft {stOnline ? 'badge-success' : 'badge-ghost'}">
+                    {stOnline ? 'Online' : 'Offline'}
+                  </span>
                   {#if st.has_key}
                     <span class="badge badge-sm badge-success badge-soft">Key active</span>
                     {#if st.key_created_at}
@@ -288,9 +301,12 @@
     </div>
   </section>
 
-  <section class="card bg-base-100 shadow-sm border border-base-300" aria-label="Add station">
-    <div class="card-body p-4 gap-3">
-      <h2 class="font-semibold text-sm">Add station</h2>
+  <section
+    class="card bg-base-100 shadow-sm border border-base-300 min-w-0 lg:sticky lg:top-20"
+    aria-label="Add station"
+  >
+    <div class="card-body p-4 sm:p-6 gap-3">
+      <h2 class="font-semibold text-sm sm:text-base">Add station</h2>
       <form onsubmit={handleCreate} class="space-y-3" novalidate>
         <div class="flex flex-col gap-1.5">
           <label for="new-station-id" class="text-sm font-medium">
@@ -350,8 +366,8 @@
   </section>
 </div>
 
-<dialog bind:this={confirmDialog} class="modal" onclose={() => (pending = null)}>
-  <div class="modal-box">
+<dialog bind:this={confirmDialog} class="modal modal-bottom sm:modal-middle" onclose={() => (pending = null)}>
+  <div class="modal-box sm:max-w-md pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-6">
     {#if pending}
       <h3 class="font-bold text-base">
         {pending.kind === 'rotate' ? 'Issue a new key?' : 'Revoke key?'}

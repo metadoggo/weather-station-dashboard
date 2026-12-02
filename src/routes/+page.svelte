@@ -13,6 +13,12 @@
 
   type TabId = 'live' | 'history' | 'stations';
 
+  const TABS: { id: TabId; label: string }[] = [
+    { id: 'live', label: 'Live' },
+    { id: 'history', label: 'History' },
+    { id: 'stations', label: 'Stations' }
+  ];
+
   let authChecked = $state(false);
   let authenticated = $state(false);
   let activeTab = $state<TabId>('live');
@@ -353,6 +359,18 @@
     }
   }
 
+  function selectTab(id: TabId) {
+    activeTab = id;
+    if (id === 'history') {
+      void loadHistory(historyRange);
+    } else if (id === 'stations') {
+      void loadStations().catch(() => {});
+    }
+  }
+
+  let activeTabLabel = $derived(TABS.find((t) => t.id === activeTab)?.label ?? '');
+  let showStationSelect = $derived(stations.length > 1 && activeTab !== 'stations');
+
   function handleRangeChange(next: '24h' | '7d' | '30d') {
     historyRange = next;
     void loadHistory(next);
@@ -391,17 +409,56 @@
     }}
   />
 {:else}
+  {#snippet tabIcon(id: TabId)}
+    <svg class="size-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      {#if id === 'live'}
+        <circle cx="12" cy="12" r="3" />
+        <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
+      {:else if id === 'history'}
+        <path d="M3 3v18h18" />
+        <rect x="7" y="10" width="3" height="7" rx="1" />
+        <rect x="12" y="6" width="3" height="11" rx="1" />
+        <rect x="17" y="13" width="3" height="4" rx="1" />
+      {:else}
+        <circle cx="7.5" cy="15.5" r="4.5" />
+        <path d="m10.7 12.3 9.8-9.8" />
+        <path d="m15.5 7.5 3 3" />
+        <path d="m18 5 2.5 2.5" />
+      {/if}
+    </svg>
+  {/snippet}
+
   <div class="min-h-dvh flex flex-col bg-base-200">
     <!-- Top App Bar -->
-    <header class="navbar bg-base-100/95 backdrop-blur border-b border-base-300 sticky top-0 z-30 px-4">
-      <div class="max-w-lg mx-auto w-full flex items-center justify-between gap-2">
+    <header
+      class="bg-base-100/95 backdrop-blur border-b border-base-300 sticky top-0 z-30 pt-[env(safe-area-inset-top)]"
+    >
+      <div
+        class="w-full min-h-14 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:pl-[max(2rem,env(safe-area-inset-left))] lg:pr-[max(2rem,env(safe-area-inset-right))] flex items-center justify-between gap-3"
+      >
         <div class="flex items-center gap-2 min-w-0">
           <span class="text-xl" aria-hidden="true">🌤️</span>
-          <h1 class="font-bold text-base truncate">Weather Station</h1>
+          <span class="font-bold text-base truncate">Weather Station</span>
         </div>
-        <div class="flex items-center gap-2">
+
+        <!-- Inline tab navigation (tablet and up; mobile uses the bottom dock) -->
+        <nav aria-label="Primary navigation" class="hidden md:flex items-center gap-1">
+          {#each TABS as tab (tab.id)}
+            <button
+              type="button"
+              class="btn btn-sm gap-2 {activeTab === tab.id ? 'btn-primary' : 'btn-ghost'}"
+              aria-current={activeTab === tab.id ? 'page' : undefined}
+              onclick={() => selectTab(tab.id)}
+            >
+              {@render tabIcon(tab.id)}
+              {tab.label}
+            </button>
+          {/each}
+        </nav>
+
+        <div class="flex items-center gap-1 sm:gap-2 shrink-0">
           <span
-            class="badge badge-sm font-medium {sseState === 'live'
+            class="badge badge-sm font-medium whitespace-nowrap {sseState === 'live'
               ? 'badge-success badge-soft'
               : sseState === 'reconnecting' || sseState === 'connecting'
                 ? 'badge-warning badge-soft'
@@ -409,36 +466,52 @@
           >
             {sseState === 'live' ? '● Live' : sseState === 'reconnecting' ? 'Reconnecting' : sseState === 'connecting' ? 'Connecting' : 'Offline'}
           </span>
-          <button type="button" class="btn btn-ghost btn-sm min-h-10" onclick={handleLogout}>
-            Sign out
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm min-h-10 px-2 sm:px-3"
+            aria-label="Sign out"
+            title="Sign out"
+            onclick={handleLogout}
+          >
+            <svg class="size-5 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <path d="m16 17 5-5-5-5" />
+              <path d="M21 12H9" />
+            </svg>
+            <span class="hidden sm:inline">Sign out</span>
           </button>
         </div>
       </div>
     </header>
 
     <!-- Main Scrollable Content -->
-    <main class="flex-1 w-full max-w-lg mx-auto px-3.5 pt-4 pb-24">
-      {#if stations.length > 1 && activeTab !== 'stations'}
-        <div class="mb-3 flex items-center gap-2">
-          <label for="station-select" class="text-xs font-semibold text-base-content/70 shrink-0">
-            Station
-          </label>
-          <select
-            id="station-select"
-            class="select select-bordered select-sm w-full bg-base-100"
-            value={selectedStationId ?? stations[0].station_id}
-            onchange={(e) => void handleStationChange(e.currentTarget.value)}
-          >
-            {#each stations as st (st.station_id)}
-              {@const stOnline =
-                st.online && st.last_seen_at > 0 && effectiveNowSec - st.last_seen_at <= 150}
-              <option value={st.station_id}>
-                {st.station_id} ({stOnline ? 'Online' : 'Offline'})
-              </option>
-            {/each}
-          </select>
-        </div>
-      {/if}
+    <main
+      class="flex-1 w-full pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:pl-[max(2rem,env(safe-area-inset-left))] lg:pr-[max(2rem,env(safe-area-inset-right))] pt-4 sm:pt-6 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-8"
+    >
+      <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 class="text-lg sm:text-xl font-bold">{activeTabLabel}</h1>
+        {#if showStationSelect}
+          <div class="flex items-center gap-2 w-full sm:w-auto">
+            <label for="station-select" class="text-xs font-semibold text-base-content/70 shrink-0">
+              Station
+            </label>
+            <select
+              id="station-select"
+              class="select select-bordered select-sm w-full sm:w-72 bg-base-100"
+              value={selectedStationId ?? stations[0].station_id}
+              onchange={(e) => void handleStationChange(e.currentTarget.value)}
+            >
+              {#each stations as st (st.station_id)}
+                {@const stOnline =
+                  st.online && st.last_seen_at > 0 && effectiveNowSec - st.last_seen_at <= 150}
+                <option value={st.station_id}>
+                  {st.station_id} ({stOnline ? 'Online' : 'Offline'})
+                </option>
+              {/each}
+            </select>
+          </div>
+        {/if}
+      </div>
 
       {#if activeTab === 'live'}
         <LiveTab
@@ -467,53 +540,19 @@
     <!-- Bottom Mobile Dock -->
     <nav
       aria-label="Primary navigation"
-      class="dock dock-md bg-base-100 border-t border-base-300 z-30"
+      class="dock dock-md bg-base-100 border-t border-base-300 z-30 md:hidden"
     >
-      <button
-        type="button"
-        class={activeTab === 'live' ? 'dock-active' : ''}
-        onclick={() => (activeTab = 'live')}
-      >
-        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
-        </svg>
-        <span class="dock-label">Live</span>
-      </button>
-
-      <button
-        type="button"
-        class={activeTab === 'history' ? 'dock-active' : ''}
-        onclick={() => {
-          activeTab = 'history';
-          void loadHistory(historyRange);
-        }}
-      >
-        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M3 3v18h18" />
-          <rect x="7" y="10" width="3" height="7" rx="1" />
-          <rect x="12" y="6" width="3" height="11" rx="1" />
-          <rect x="17" y="13" width="3" height="4" rx="1" />
-        </svg>
-        <span class="dock-label">History</span>
-      </button>
-
-      <button
-        type="button"
-        class={activeTab === 'stations' ? 'dock-active' : ''}
-        onclick={() => {
-          activeTab = 'stations';
-          void loadStations().catch(() => {});
-        }}
-      >
-        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <circle cx="7.5" cy="15.5" r="4.5" />
-          <path d="m10.7 12.3 9.8-9.8" />
-          <path d="m15.5 7.5 3 3" />
-          <path d="m18 5 2.5 2.5" />
-        </svg>
-        <span class="dock-label">Stations</span>
-      </button>
+      {#each TABS as tab (tab.id)}
+        <button
+          type="button"
+          class={activeTab === tab.id ? 'dock-active' : ''}
+          aria-current={activeTab === tab.id ? 'page' : undefined}
+          onclick={() => selectTab(tab.id)}
+        >
+          {@render tabIcon(tab.id)}
+          <span class="dock-label">{tab.label}</span>
+        </button>
+      {/each}
     </nav>
   </div>
 {/if}
